@@ -1,7 +1,7 @@
 import {firebaseConfig,API} from './config.js';
 import {initializeApp} from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js';
 import {getAuth,signInAnonymously,onAuthStateChanged,signOut} from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js';
-import {getFirestore,collection,doc,addDoc,getDoc,onSnapshot,query,where,updateDoc,deleteDoc,runTransaction,serverTimestamp,writeBatch,getDocs} from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js';
+import {getFirestore,collection,doc,addDoc,getDoc,onSnapshot,query,where,updateDoc,deleteDoc,runTransaction,serverTimestamp,writeBatch,getDocs,getDocFromServer,setDoc} from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js';
 const fb=initializeApp(firebaseConfig), auth=getAuth(fb), db=getFirestore(fb), $=id=>document.getElementById(id), view=$('view');
 let user, memberName, stops=[], generation=0; const status=t=>$('status').textContent=t;
 function el(tag,text,parent=view){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;parent.append(e);return e}
@@ -12,17 +12,21 @@ function listen(ref,fn){stops.push(onSnapshot(ref,fn,e=>status(e.message)))}
 async function api(action,data={}){const r=await fetch(API,{method:'POST',body:JSON.stringify({action,token:await user.getIdToken(),...data})});const j=await r.json();if(!j.ok)throw Error(j.error);return j.data}
 async function enter(u, username){
  clear(); user=u; $('app').hidden=true; $('login').hidden=false; $('logout').hidden=false;
- const binding=await getDoc(doc(db,'studioMembers',u.uid));
- if(!binding.exists()){status('Dispositivo aguardando autorização. UID: '+u.uid);return;}
- if(binding.data().username!==username)throw Error('Nome de usuário não autorizado neste dispositivo.');
+ const ref=doc(db,'studioMembers',u.uid);
+ const binding=await getDocFromServer(ref);
+ if(!binding.exists()){try{await setDoc(ref,{username});}catch(e){if(e.code==='permission-denied')throw Error('Integrante inativo ou não cadastrado.');throw e;}}
+ else if(binding.data().username!==username)throw Error('Este navegador está vinculado a outro usuário. Clique em Sair para trocar de conta.');
  const m=await getDoc(doc(db,'members',username));
  if(!m.exists()||m.data().active!==true)throw Error('Integrante inativo ou não cadastrado.');
  memberName=m.data().name; localStorage.setItem('studioUsername',username); $('identity').textContent=memberName;
  $('login').hidden=true; $('app').hidden=false; home('rehearsal');
 }
-$('auth').onsubmit=async e=>{e.preventDefault();try{const username=$('username').value.trim().toLowerCase();if(!/^[a-z0-9._-]+$/.test(username))throw Error('Nome de usuário inválido');localStorage.setItem('studioUsername',username);const u=auth.currentUser||(await signInAnonymously(auth)).user;await enter(u,username)}catch(e){status(e.message)}};
-$('logout').onclick=()=>{localStorage.removeItem('studioUsername');clear();$('app').hidden=true;$('login').hidden=false;$('identity').textContent='';$('username').value='';};$('home').onclick=()=>home('rehearsal');$('originals').onclick=()=>home('original');
-onAuthStateChanged(auth,u=>{user=u;const n=localStorage.getItem('studioUsername');if(u&&n){$('username').value=n;enter(u,n).catch(e=>status(e.message))}});
+let entering=false;
+async function login(username){if(entering)return;entering=true;try{if(!/^[a-z0-9._-]+$/.test(username))throw Error('Nome de usuário inválido');const u=auth.currentUser||(await signInAnonymously(auth)).user;await enter(u,username)}catch(e){status(e.message)}finally{entering=false}}
+$('auth').onsubmit=e=>{e.preventDefault();login($('username').value.trim().toLowerCase())};
+$('logout').onclick=async()=>{localStorage.removeItem('studioUsername');clear();$('app').hidden=true;$('login').hidden=false;$('identity').textContent='';$('username').value='';$('logout').hidden=true;try{await signOut(auth)}catch(e){status(e.message)}};
+$('home').onclick=()=>home('rehearsal');$('originals').onclick=()=>home('original');
+onAuthStateChanged(auth,u=>{user=u;const n=localStorage.getItem('studioUsername');if(u&&n&&!entering){$('username').value=n;login(n)}});
 const projects=collection(db,'studioProjects');
 const norm=v=>String(v??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
 function home(type){clear();$('home').classList.toggle('active',type==='rehearsal');$('originals').classList.toggle('active',type==='original');const hero=el('div');hero.className='hero';el('small','SEU ESPAÇO MUSICAL',hero);el('h2',type==='original'?'Músicas autorais':'Ensaios',hero);el('p',type==='original'?'Crie e desenvolva novos arranjos juntos.':'Organize o repertório e ensaie em conjunto.',hero);btn(type==='original'?'+ Nova música':'+ Nova playlist',()=>create(type),hero);const list=el('div');list.className='project-grid';listen(query(projects,where('type','==',type)),snap=>{list.replaceChildren();if(snap.empty)el('p','Nenhum projeto ainda. Crie o primeiro!',list);snap.forEach(s=>{const p=s.data(),a=el('article',undefined,list);el('small',type==='original'?'COMPOSIÇÃO':'PLAYLIST',a);el('h3',p.name,a);el('p',p.songs.length+' música(s)',a);btn('Abrir →',()=>openProject(s.id),a);if(p.owner===user.uid){const b=btn('Excluir',async()=>{if(confirm('Excluir definitivamente?'))await deleteDoc(s.ref)},a);b.className='secondary'}})})}
